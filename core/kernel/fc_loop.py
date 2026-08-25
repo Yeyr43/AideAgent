@@ -2,9 +2,9 @@
 
 组装上下文 → LLM 决定（tool_call 或 reply）→ 并行调工具 → 结果喂回 → 循环。
 
-循环轮数上限 MAX_LOOP_TURNS（50，宽松——允许"测试所有工具"、多步进程管理等长任务跑完）；
-不再限制单个工具调用次数——网络调用等场景反复重试可能成功（如瞬时超时），
-尝试次数不再受 max_turns 约束，由 MAX_LOOP_TURNS 作为最终闸门防无限循环。
+循环轮数上限 max_loop_turns 可配置（默认 500，0 = 不限——长任务/批量下载等不再被截断）。
+不再限制单个工具调用次数——网络调用等场景反复重试可能成功（如瞬时超时）。
+防无限循环由 max_loop_turns 作为最终闸门（默认 500 已远超正常任务），也可设 0 彻底放开。
 
 工具错误不作为阻断信号，全部喂回 LLM 让其自行降级。
 
@@ -25,8 +25,8 @@ from core.errors import ProviderError
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_MAX_TURNS = 10     # 兼容保留：max_turns 不再限制单工具尝试次数（见 __init__ 注释）
-MAX_LOOP_TURNS = 50        # 循环总轮数上限（多工具任务需要较多轮）— 防无限循环的最终闸门
+DEFAULT_MAX_TURNS = 10         # 兼容保留：max_turns 不再限制单工具尝试次数（见 __init__ 注释）
+DEFAULT_MAX_LOOP_TURNS = 500   # 循环总轮数上限默认值（0 = 不限，慎用）——原硬编码 50 对长任务太紧
 
 
 def _sanitize_messages(messages: list[dict],
@@ -100,12 +100,16 @@ class FunctionCallingLoop:
 
     def __init__(self, provider, tool_registry,
                  max_turns: int = DEFAULT_MAX_TURNS,
+                 max_loop_turns: int | None = None,
                  hook_runner: object | None = None) -> None:
         self.provider = provider
         self.registry = tool_registry
         # max_turns 参数保留仅为向后兼容（bootstrap / 旧调用传值）。
         # 已取消单工具尝试次数限制：反复调用不再被 max_turns 卡住，
-        # 网络调用等瞬时失败可重试；防无限循环由 MAX_LOOP_TURNS 兜底。
+        # 网络调用等瞬时失败可重试。
+        # max_loop_turns：循环总轮数上限（0 = 不限）——长任务（批量下载等）不再被截断
+        self.max_loop_turns = (DEFAULT_MAX_LOOP_TURNS
+                               if max_loop_turns is None else max_loop_turns)
         self.supports_vision: bool = getattr(provider, 'supports_vision', False)
         # P3: 工具执行器 — 只读并行/写串行/失败 abort 兄弟 + 超时 + 截断 + 安全
         self._tools_executor = ToolExecutor(tool_registry, hook_runner=hook_runner)
@@ -130,8 +134,10 @@ class FunctionCallingLoop:
         tools_schema = self.registry.get_schemas()
         final: StreamEnd | None = None
         turn = 0
+        limit = self.max_loop_turns  # 循环总轮数上限；0 = 不限
 
-        for turn in range(1, MAX_LOOP_TURNS + 1):
+        while limit == 0 or turn < limit:
+            turn += 1
             result = await self._call_llm(messages, tools_schema, ui)
             if result is None:
                 # LLM 调用失败 → 终止循环（非工具错误，是 Provider 层故障）
@@ -167,7 +173,7 @@ class FunctionCallingLoop:
                     # Anthropic 原生 stop_reason="max_tokens"；OpenAI 兼容系（DeepSeek/
                     # Ollama）为 finish_reason="length"（经 provider.py 透传），两者都要兼容
                     if (final.native_stop_reason in ("max_tokens", "length")
-                            and turn < MAX_LOOP_TURNS):
+                            and (limit == 0 or turn < limit)):
                         messages.append({"role": "user", "content": "(continue)"})
                         continue
                     break
@@ -190,7 +196,7 @@ class FunctionCallingLoop:
 
             # ── 并行执行所有工具（不再限制单工具尝试次数）──
             # 所有结果（含错误）都作为 tool 消息喂给 LLM，让 LLM 自行决定降级策略；
-            # 瞬时失败（如网络超时）可反复重试。防无限循环由 MAX_LOOP_TURNS 自然终止。
+            # 瞬时失败（如网络超时）可反复重试。防无限循环由 max_loop_turns 作为最终闸门。
             tool_results = (
                 await self._execute_tools(final.tool_calls, ui)
                 if final.tool_calls else []
@@ -202,8 +208,8 @@ class FunctionCallingLoop:
                     "content": tool_result["content"],
                 })
 
-        # ── 循环结束检查 ──────────────────────────────────────────
-        if turn >= MAX_LOOP_TURNS and final and final.tool_calls:
+        # ── 循环结束检查（达上限且仍要调工具时收尾；0=不限永不触发）────
+        if limit != 0 and turn >= limit and final and final.tool_calls:
             result = await self._call_llm(messages, [], ui)
             if result and not result.stream_end.tool_calls:
                 messages.append({
@@ -212,7 +218,7 @@ class FunctionCallingLoop:
                     "_thinking": result.thinking,  # 逐条落盘，恢复时插回工具调用间
                 })
             else:
-                ui.on_max_turns()
+                ui.on_max_turns(self.max_loop_turns)
 
         return messages
 

@@ -101,6 +101,7 @@ class AppBootstrap:
         if kernel is not None:
             kernel.set_provider(provider)
             kernel._fc_loop.max_turns = config.app.max_turns
+            kernel._fc_loop.max_loop_turns = config.app.max_loop_turns
 
         if pipeline is not None:
             pipeline.full_text_turns = config.app.full_text_turns

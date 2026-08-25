@@ -47,6 +47,7 @@ class AgentKernel:
         self._fc_loop = FunctionCallingLoop(
             ctx.provider, ctx.tooling.tool_registry,
             max_turns=ctx.config.app.max_turns,
+            max_loop_turns=ctx.config.app.max_loop_turns,
             hook_runner=ctx.hook_runner,
         )
         self._runner = MiddlewareRunner()  # 插件可扩展

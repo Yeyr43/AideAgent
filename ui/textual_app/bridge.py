@@ -57,10 +57,10 @@ class UIBridge:
     def on_tool_error(self, tool_name: str, error: str) -> None:
         self._msg_list().add_tool_error(tool_name, error)
 
-    def on_max_turns(self) -> None:
-        from core.kernel.fc_loop import MAX_LOOP_TURNS
+    def on_max_turns(self, rounds: int = 0) -> None:
+        from core.kernel.fc_loop import DEFAULT_MAX_LOOP_TURNS
         self._msg_list().add_system_notice(
-            t("ui.bridge.max_turns", rounds=MAX_LOOP_TURNS)
+            t("ui.bridge.max_turns", rounds=rounds or DEFAULT_MAX_LOOP_TURNS)
         )
 
     def on_replace_streamed_text(self, clean_text: str) -> None:

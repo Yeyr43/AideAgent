@@ -20,6 +20,8 @@ READ_ONLY_TOOLS = ("read_file", "search_in_files", "search_chat", "search_memory
 
 # 子 agent 独立轮数上限（防止一个子任务拖垮主对话）
 SUBAGENT_MAX_TURNS = 6
+# 子 agent FC 循环总轮数上限（子任务短小，不放开到主 agent 的默认 500）
+SUBAGENT_MAX_LOOP_TURNS = 30
 
 # 结论返回的字符上限（超出截断）
 SUBAGENT_RESULT_MAX_CHARS = 4000
@@ -55,7 +57,7 @@ async def execute(arguments: dict, ctx=None) -> str:
             "action": str       — "run"=委托子任务（默认），"status"=查询子 agent 队列情况
             "prompt": str       — 要委托给子 agent 的任务描述（action=run 时需要）
             "tools": list[str]  — 允许子 agent 使用的工具名（可选，默认只读类）
-            "max_turns": int    — 子 agent 单工具调用可尝试次数（可选，默认 6，最大 10；循环总轮数由内核 30 封顶）
+            "max_turns": int    — 子 agent 轮数参数（可选，默认 6，最大 10；循环总轮数由 SUBAGENT_MAX_LOOP_TURNS=30 封顶）
         }
         ctx: ToolContext（由 ToolRegistry 自动注入，含 provider/tool_registry/hook_runner）
 
@@ -108,6 +110,7 @@ async def execute(arguments: dict, ctx=None) -> str:
     loop = FunctionCallingLoop(
         provider, sub_registry,
         max_turns=max_turns,
+        max_loop_turns=SUBAGENT_MAX_LOOP_TURNS,
         hook_runner=hook_runner,
     )
 

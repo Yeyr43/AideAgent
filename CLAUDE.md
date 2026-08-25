@@ -86,7 +86,7 @@ core/
 │   ├── bootstrap.py     # AppBootstrap — 5-phase 组合根（_init_provider / _init_tooling / _init_storage_and_context / _init_plugins / _init_kernel）
 │   ├── context.py       # KernelContext — 依赖聚合（Memory/Tooling/Session 三个子 context）
 │   ├── agent.py         # AgentKernel 门面 — chat() 通过 MiddlewareRunner 编排 6 步管线
-│   ├── fc_loop.py       # Function Calling 循环（MAX_LOOP_TURNS=50 兜底，XML fallback，smart continuation）
+│   ├── fc_loop.py       # Function Calling 循环（max_loop_turns 可配置，默认 500，0=不限；XML fallback，smart continuation）
 │   ├── tool_executor.py # ToolExecutor — 只读并行/写串行/abort 兄弟 + 超时 + 截断 + 安全（从 fc_loop 提取）
 │   ├── middleware.py    # ChatMiddleware Protocol + ChatContext + MiddlewareRunner
 │   ├── safety.py        # check_tool_safety() — 高危命令拦截（从 fc_loop 提取）
@@ -454,6 +454,10 @@ Python 插件可注册：工具、命令、生命周期钩子（`register_hook()
 `run_shell` 用 `asyncio.create_subprocess_shell`（原生异步子进程，非 `to_thread`），超时**kill 进程树**：
 - Windows：`taskkill /T /F` + `CREATE_NEW_PROCESS_GROUP`；POSIX：`killpg` + `start_new_session`
 - `timeout` 参数（1~60s）真正生效——外层 `ToolExecutor` 对 run_shell 的超时 = 内部 timeout + 2s 缓冲（`_run_shell_tool_timeout`），保证内部先超时 kill，外层只兜底（避免 wait_for 取消掐掉 kill 逻辑导致进程后台残留）
+
+**子进程输出统一 UTF-8**（Windows）：`PYTHONUTF8=1` + `PYTHONIOENCODING=utf-8` 环境变量（Python 子进程）+ `chcp 65001 >nul & ` 前缀（cmd 内置命令）——修复中文系统 GBK 管道下 `print("✅")` 抛 UnicodeEncodeError 崩溃；Aide 侧统一 `utf-8` 解码。
+
+**FC 循环轮数上限**：`app.max_loop_turns`（默认 500，`0`=不限），长任务（批量下载等）不再被 50 轮硬截止。子 agent delegate 单独收紧到 `SUBAGENT_MAX_LOOP_TURNS=30`。`max_turns` 仅为兼容保留，不再限制单工具尝试次数。
 
 ## CI/CD
 

@@ -122,6 +122,19 @@ class TestRecursionProtection:
         sub_registry = mock_cls.call_args[0][1]
         assert set(sub_registry.list_names()) == {"read_file", "web"}
 
+    @pytest.mark.asyncio
+    async def test_subagent_loop_bounded(self):
+        """子 agent 循环总轮数被收紧到 SUBAGENT_MAX_LOOP_TURNS（不放开到主 agent 默认）。"""
+        from core.tools.delegate import SUBAGENT_MAX_LOOP_TURNS
+        ctx = _make_ctx()
+        mock_cls = _mock_loop()
+
+        with patch("core.kernel.fc_loop.FunctionCallingLoop", mock_cls):
+            await delegate.execute({"prompt": "task"}, ctx=ctx)
+
+        kwargs = mock_cls.call_args[1]
+        assert kwargs.get("max_loop_turns") == SUBAGENT_MAX_LOOP_TURNS
+
 
 class TestMaxTurnsClamp:
     @pytest.mark.asyncio

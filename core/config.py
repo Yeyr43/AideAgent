@@ -31,6 +31,7 @@ class AppConfig:
     locale: str = "zh"            # UI 语言：zh / en
     active_api: str = ""          # 当前 API 配置名
     max_turns: int = 10
+    max_loop_turns: int = 500     # FC 循环总轮数上限（0 = 不限；长任务用，默认 500 远超正常任务）
     full_text_turns: int = 3     # 近 N 轮保留全文（连续操作上下文）
     summary_turns: int = 15      # 额外 M 轮注入摘要索引（跨轮记忆）
     relevance_threshold: float = 0.15
@@ -52,6 +53,7 @@ DEFAULT_LLM = {
 DEFAULT_APP = {
     "locale": "zh",
     "max_turns": 10,  # 与 AppConfig dataclass 默认一致（FC Loop max_turns）
+    "max_loop_turns": 500,  # FC 循环总轮数上限（0 = 不限；长任务用）
     "full_text_turns": 3,
     "summary_turns": 15,
     "relevance_threshold": 0.15,

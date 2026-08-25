@@ -719,11 +719,9 @@ class TestMaxLoopTurns:
     """MAX_LOOP_TURNS 到达后收尾：最后一次 LLM 调用决定结束方式。"""
 
     @pytest.mark.asyncio
-    async def test_final_call_text_appended(self, monkeypatch):
-        import core.kernel.fc_loop as fc_loop_mod
+    async def test_final_call_text_appended(self):
         from core.llm_gateway import TextDelta, StreamEnd
         from core.tools import ToolDefinition
-        monkeypatch.setattr(fc_loop_mod, "MAX_LOOP_TURNS", 2)
         registry = ToolRegistry()
 
         async def echo(args):
@@ -746,17 +744,15 @@ class TestMaxLoopTurns:
 
         provider.chat_with_tools = _mock_chat
         ui = MagicMock()
-        loop = FunctionCallingLoop(provider, registry, max_turns=1)
+        loop = FunctionCallingLoop(provider, registry, max_turns=1, max_loop_turns=2)
         messages = await loop.run([{"role": "user", "content": "go"}], ui=ui)
         assert messages[-1]["content"] == "最终答复"
         ui.on_max_turns.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_final_call_still_tool_calls_calls_on_max_turns(self, monkeypatch):
-        import core.kernel.fc_loop as fc_loop_mod
+    async def test_final_call_still_tool_calls_calls_on_max_turns(self):
         from core.llm_gateway import StreamEnd
         from core.tools import ToolDefinition
-        monkeypatch.setattr(fc_loop_mod, "MAX_LOOP_TURNS", 2)
         registry = ToolRegistry()
 
         async def echo(args):
@@ -773,9 +769,45 @@ class TestMaxLoopTurns:
 
         provider.chat_with_tools = _mock_chat
         ui = MagicMock()
-        loop = FunctionCallingLoop(provider, registry, max_turns=1)
+        loop = FunctionCallingLoop(provider, registry, max_turns=1, max_loop_turns=2)
         await loop.run([{"role": "user", "content": "go"}], ui=ui)
-        ui.on_max_turns.assert_called_once()
+        ui.on_max_turns.assert_called_once_with(2)
+
+    @pytest.mark.asyncio
+    async def test_zero_max_loop_turns_unlimited(self):
+        """max_loop_turns=0 → 不限轮数，模型停止调工具即结束。"""
+        from core.llm_gateway import TextDelta, StreamEnd
+        from core.tools import ToolDefinition
+        registry = ToolRegistry()
+
+        async def echo(args):
+            return "ok"
+        registry.register(ToolDefinition(name="echo", description="", parameters={}, execute=echo))
+
+        provider = AsyncMock()
+        call = [0]
+
+        async def _mock_chat(messages, tools):
+            call[0] += 1
+            if call[0] <= 3:
+                yield StreamEnd(finish_reason="tool_calls", tool_calls=[{
+                    "id": f"c{call[0]}", "type": "function",
+                    "function": {"name": "echo", "arguments": "{}"},
+                }])
+            else:
+                yield TextDelta(content="完成")
+                yield StreamEnd(finish_reason="stop", tool_calls=[])
+
+        provider.chat_with_tools = _mock_chat
+        ui = MagicMock()
+        loop = FunctionCallingLoop(provider, registry, max_turns=1, max_loop_turns=0)
+        messages = await loop.run([{"role": "user", "content": "go"}], ui=ui)
+        assert messages[-1]["content"] == "完成"
+        # 不限轮数：不会触发 on_max_turns
+        ui.on_max_turns.assert_not_called()
+        # 3 次工具调用全部执行（不被 2 轮之类的限制截断）
+        tool_msgs = [m for m in messages if m.get("role") == "tool"]
+        assert len(tool_msgs) == 3
 
 
 class TestXmlBranchInRun:

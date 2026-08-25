@@ -208,8 +208,8 @@
     "en": "✅ Session deleted."
   },
   "ui.bridge.max_turns": {
-    "zh": "已达到最大工具调用轮次 ({rounds})，可能是模型反复调用工具。单个工具反复失败会单独提示并停止重试；任务可能需要你手动介入。",
-    "en": "Maximum tool call rounds reached ({rounds}) — likely the model kept calling tools. A single tool that keeps failing is stopped and reported separately; the task may need your manual intervention."
+    "zh": "已达到最大工具调用轮次 ({rounds})，任务可能尚未完成。可在 ~/.aide/config/settings.json 调高 app.max_loop_turns（0 = 不限制）后重试。",
+    "en": "Maximum tool call rounds reached ({rounds}) — the task may be incomplete. Raise app.max_loop_turns in ~/.aide/config/settings.json (0 = unlimited) and retry."
   },
   "ui.widget.no_match": {
     "zh": " 无匹配命令",

@@ -4,7 +4,7 @@ import pytest
 from unittest.mock import MagicMock, patch, PropertyMock
 from pathlib import Path
 
-from core.kernel.fc_loop import MAX_LOOP_TURNS
+from core.kernel.fc_loop import DEFAULT_MAX_LOOP_TURNS
 from ui.textual_app.bridge import UIBridge
 
 
@@ -84,12 +84,18 @@ class TestUIBridgeToolEvents:
 
     def test_max_turns_notice(self, bridge_with_mock_msg_list):
         bridge, msg_list = bridge_with_mock_msg_list
-        bridge.on_max_turns()
+        bridge.on_max_turns(rounds=500)
         msg_list.add_system_notice.assert_called_once()
         call_arg = msg_list.add_system_notice.call_args[0][0]
-        # 消息动态带上 MAX_LOOP_TURNS 轮数（单一来源，不硬编码）
         assert "最大工具调用轮次" in call_arg
-        assert str(MAX_LOOP_TURNS) in call_arg
+        assert str(500) in call_arg
+
+    def test_max_turns_notice_default_rounds(self, bridge_with_mock_msg_list):
+        """未传 rounds 时回退默认上限（bridge 动态取，不硬编码）。"""
+        bridge, msg_list = bridge_with_mock_msg_list
+        bridge.on_max_turns(rounds=0)
+        call_arg = msg_list.add_system_notice.call_args[0][0]
+        assert str(DEFAULT_MAX_LOOP_TURNS) in call_arg
 
 
 class TestUIBridgeStreamingReplace:
