@@ -3,8 +3,8 @@
 组装上下文 → LLM 决定（tool_call 或 reply）→ 并行调工具 → 结果喂回 → 循环。
 
 循环轮数上限 MAX_LOOP_TURNS（50，宽松——允许"测试所有工具"、多步进程管理等长任务跑完）；
-每个工具的"单次调用"可尝试 max_turns 次（默认 10）——同一（工具, 参数）反复失败
-超过上限即停止重试该调用，防止工具卡死无限循环。
+不再限制单个工具调用次数——网络调用等场景反复重试可能成功（如瞬时超时），
+尝试次数不再受 max_turns 约束，由 MAX_LOOP_TURNS 作为最终闸门防无限循环。
 
 工具错误不作为阻断信号，全部喂回 LLM 让其自行降级。
 
@@ -14,7 +14,6 @@ P3: 工具执行段（分组/超时/截断/安全）拆至 tool_executor.py，�
 
 from __future__ import annotations
 
-import json
 import logging
 from dataclasses import dataclass
 
@@ -26,8 +25,8 @@ from core.errors import ProviderError
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_MAX_TURNS = 10     # 单工具调用可尝试的次数上限（每个 (工具, 参数) 独立计数）
-MAX_LOOP_TURNS = 50        # 循环总轮数上限（多工具任务需要较多轮）
+DEFAULT_MAX_TURNS = 10     # 兼容保留：max_turns 不再限制单工具尝试次数（见 __init__ 注释）
+MAX_LOOP_TURNS = 50        # 循环总轮数上限（多工具任务需要较多轮）— 防无限循环的最终闸门
 
 
 def _sanitize_messages(messages: list[dict],
@@ -45,11 +44,17 @@ def _sanitize_messages(messages: list[dict],
         新列表，不修改输入的 dict（深拷贝）
     """
     if supports_vision:
-        # 视觉模型：深拷贝，防止 Provider 转换时修改原始 conversation
-        import copy
+        # 视觉模型：仅当消息确实含多模态 content（list）时才深拷贝，防止
+        # Provider 转换时修改原始 conversation；纯文本轮走轻量路径，避免每轮
+        # deepcopy 全部历史（含工具结果）——会话长大时 O(n²) 累积。
+        if any(isinstance(m.get("content"), list) for m in messages):
+            import copy
+            source = copy.deepcopy(messages)
+        else:
+            source = messages
         return [
             {k: v for k, v in m.items() if k != "_thinking"}
-            for m in copy.deepcopy(messages)
+            for m in source
         ]
 
     sanitized: list[dict] = []
@@ -98,9 +103,9 @@ class FunctionCallingLoop:
                  hook_runner: object | None = None) -> None:
         self.provider = provider
         self.registry = tool_registry
-        # max_turns = 单工具调用可尝试次数（每个 (工具, 参数) 独立计数），非循环总轮数
-        self.max_tool_attempts = max_turns
-        self._tool_attempts: dict[tuple[str, str], int] = {}  # (工具名, 参数JSON) → 尝试次数
+        # max_turns 参数保留仅为向后兼容（bootstrap / 旧调用传值）。
+        # 已取消单工具尝试次数限制：反复调用不再被 max_turns 卡住，
+        # 网络调用等瞬时失败可重试；防无限循环由 MAX_LOOP_TURNS 兜底。
         self.supports_vision: bool = getattr(provider, 'supports_vision', False)
         # P3: 工具执行器 — 只读并行/写串行/失败 abort 兄弟 + 超时 + 截断 + 安全
         self._tools_executor = ToolExecutor(tool_registry, hook_runner=hook_runner)
@@ -122,7 +127,6 @@ class FunctionCallingLoop:
         """
         self._tools_executor.reset()
         self._thinking_buffer = ""  # 新一轮开始时重置
-        self._tool_attempts = {}    # 每轮用户消息独立计数（工具尝试上限按次重置）
         tools_schema = self.registry.get_schemas()
         final: StreamEnd | None = None
         turn = 0
@@ -184,40 +188,14 @@ class FunctionCallingLoop:
                         "_thinking": result.thinking,  # 逐条落盘，恢复时插回工具调用间
                     })
 
-            # ── 单工具调用尝试上限：同一 (工具, 参数) 反复失败超过上限 → 停止重试 ──
-            # （不同工具 / 不同参数互不影响，多工具任务可一直跑；只防单个调用卡死）
-            filtered_calls: list[dict] = []
-            over_limit_ids: set[str] = set()
-            for tc in final.tool_calls:
-                key = self._tool_attempt_key(tc)
-                n = self._tool_attempts.get(key, 0) + 1
-                self._tool_attempts[key] = n
-                if n > self.max_tool_attempts:
-                    over_limit_ids.add(tc.get("id", ""))
-                else:
-                    filtered_calls.append(tc)
-
+            # ── 并行执行所有工具（不再限制单工具尝试次数）──
+            # 所有结果（含错误）都作为 tool 消息喂给 LLM，让 LLM 自行决定降级策略；
+            # 瞬时失败（如网络超时）可反复重试。防无限循环由 MAX_LOOP_TURNS 自然终止。
             tool_results = (
-                await self._execute_tools(filtered_calls, ui) if filtered_calls else []
+                await self._execute_tools(final.tool_calls, ui)
+                if final.tool_calls else []
             )
-
-            # 重组：按 final.tool_calls 顺序，超限调用返回"已达上限"错误喂回 LLM
-            reordered: list[dict] = []
-            ri = 0
-            for tc in final.tool_calls:
-                if tc.get("id", "") in over_limit_ids:
-                    fn = tc.get("function") or {}
-                    reordered.append({"content": (
-                        f"⚠️ 工具 {fn.get('name', '?')} 已尝试 {self.max_tool_attempts} 次仍未成功，"
-                        "已停止重试。请换一种方式或向用户说明。"
-                    )})
-                else:
-                    reordered.append(tool_results[ri])
-                    ri += 1
-
-            # 所有工具结果（含错误）都作为 tool 消息喂给 LLM，
-            # 让 LLM 自己决定降级策略。MAX_LOOP_TURNS 自然终止。
-            for tc, tool_result in zip(final.tool_calls, reordered):
+            for tc, tool_result in zip(final.tool_calls, tool_results):
                 messages.append({
                     "role": "tool",
                     "tool_call_id": tc.get("id", ""),
@@ -347,13 +325,3 @@ class FunctionCallingLoop:
     def _extract_xml_tool_calls(text: str) -> list[dict]:
         """从文本中提取 XML 工具调用。委托给 core.kernel.xml_tool_parser。"""
         return extract_xml_tool_calls(text)
-
-    @staticmethod
-    def _tool_attempt_key(tc: dict) -> tuple[str, str]:
-        """同一调用的身份：工具名 + 参数（用于单工具尝试上限计数）。"""
-        fn = tc.get("function") or {}
-        name = fn.get("name", "?")
-        args = fn.get("arguments", {})
-        args_json = (json.dumps(args, sort_keys=True, ensure_ascii=False)
-                     if isinstance(args, (dict, list)) else str(args))
-        return (name, args_json)

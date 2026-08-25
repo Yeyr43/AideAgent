@@ -33,8 +33,10 @@ def _run_shell_tool_timeout(arguments: dict) -> float:
     if not isinstance(timeout, (int, float)) or timeout <= 0:
         timeout = 30.0
     return min(float(timeout), _RUN_SHELL_MAX_TIMEOUT) + 2.0
-TOOL_RESULT_MAX_CHARS = 8000   # 工具结果最大字符数（超出截断）
-MAX_WEB_CALLS = 10             # 单次 FC 循环中 web 工具连续失败熔断上限（成功清零）
+TOOL_RESULT_MAX_CHARS = 8000   # 工具结果默认最大字符数（超出截断）
+# 网络类工具单独提高截断上限：web 抓取内容对上下文价值高，默认 8K 太鸡肋
+TOOL_RESULT_MAX_CHARS_BY_TOOL = {"web": 20000}
+MAX_WEB_CALLS = 30             # 网络调用次数限制（web 连续失败熔断上限，成功清零）——调高避免瞬时失败耗光配额
 
 
 class ToolExecutor:
@@ -250,8 +252,8 @@ class ToolExecutor:
             self._update_web_count(tool_name, success=False)
             return False, {"content": result, "tool_id": tool_id}
         else:
-            # 截断过长结果
-            result = self._truncate_result(result)
+            # 截断过长结果（web 等网络工具用更高的专用上限）
+            result = self._truncate_result(result, tool_name)
             # write_file 覆盖已有文件时前置风险提示（不阻断执行，喂回 LLM 决策）
             if overwrite_warning:
                 result = (f"[提示] {overwrite_warning}\n\n{result}"
@@ -282,12 +284,16 @@ class ToolExecutor:
     # ── 结果截断 ──────────────────────────────────────────────────
 
     @staticmethod
-    def _truncate_result(result: str) -> str:
-        """截断过长的工具结果，避免撑爆 LLM 上下文。"""
+    def _truncate_result(result: str, tool_name: str = "") -> str:
+        """截断过长的工具结果，避免撑爆 LLM 上下文。
+
+        tool_name 有专用上限（如 web 的 TOOL_RESULT_MAX_CHARS_BY_TOOL）时按专用值截断。
+        """
+        limit = TOOL_RESULT_MAX_CHARS_BY_TOOL.get(tool_name, TOOL_RESULT_MAX_CHARS)
         return truncate_output(
-            result, TOOL_RESULT_MAX_CHARS,
+            result, limit,
             label=(
-                f"输出 {len(result)} 字符，仅展示前 {TOOL_RESULT_MAX_CHARS} 字符。"
+                f"输出 {len(result)} 字符，仅展示前 {limit} 字符。"
                 "用更精确的工具参数或 head/tail/grep 获取其余部分"
             ),
         )

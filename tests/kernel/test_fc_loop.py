@@ -42,6 +42,22 @@ class TestTruncateResult:
         result = ToolExecutor._truncate_result("a" * (TOOL_RESULT_MAX_CHARS + 1))
         assert "仅展示前" in result
 
+    def test_web_tool_higher_truncation_cap(self):
+        """web 工具用专用上限（20000），比默认 8000 保留更多抓取内容。"""
+        from core.kernel.tool_executor import TOOL_RESULT_MAX_CHARS_BY_TOOL
+        web_limit = TOOL_RESULT_MAX_CHARS_BY_TOOL["web"]
+        assert web_limit > TOOL_RESULT_MAX_CHARS
+
+        long_text = "abcdefghij" * 3000  # 30000 chars
+        result = ToolExecutor._truncate_result(long_text, "web")
+        # 保留到 web 专用上限（含标记，长度 >= web_limit）
+        assert len(result) >= web_limit
+        # 默认仍按 8000 截（标记额外 ~50 字符）
+        default = ToolExecutor._truncate_result(long_text)
+        assert len(default) <= TOOL_RESULT_MAX_CHARS + 200
+        # web 明显保留更多
+        assert len(result) > len(default)
+
 
 class TestParallelExecution:
     """测试并行工具执行。"""
@@ -466,11 +482,11 @@ class TestXmlFallbackContentClean:
 
 
 class TestToolAttemptLimit:
-    """回归：max_turns 语义改为"单工具调用可尝试次数"——同一 (工具, 参数) 反复失败
-    超限即停止重试；不同工具/参数互不影响（多工具任务不再被 5 轮卡死）。"""
+    """回归：单工具尝试次数限制已取消——同一工具反复失败不再被 max_turns 卡住，
+    全部执行、错误喂回 LLM 自行降级，防无限循环由 MAX_LOOP_TURNS 兜底。"""
 
     @pytest.mark.asyncio
-    async def test_same_tool_failing_rejected_after_limit(self):
+    async def test_repeated_failure_keeps_retrying(self):
         from core.llm_gateway import TextDelta, StreamEnd
         from core.tools import ToolDefinition
 
@@ -498,16 +514,16 @@ class TestToolAttemptLimit:
         provider.chat_with_tools = _mock_chat
 
         ui = MagicMock()
-        loop = FunctionCallingLoop(provider, registry, max_turns=3)  # 单工具尝试上限 3
+        # max_turns 传值已无效（尝试次数不再受限），flaky 每次都被执行
+        loop = FunctionCallingLoop(provider, registry, max_turns=3)
         messages = await loop.run([{"role": "user", "content": "go"}], ui=ui)
 
         tool_msgs = [m for m in messages if m.get("role") == "tool"]
         rejections = [m for m in tool_msgs if "已停止重试" in m["content"]]
-        assert rejections, "超限后应有'已停止重试'消息"
-        assert "已尝试 3 次" in rejections[0]["content"]
-        # flaky 实际执行了 3 次（第 4 次起被拒绝）
+        assert not rejections, "已取消单工具尝试上限，不应再有'已停止重试'"
+        # flaky 每次都被执行（5 次全执行，无跳过）
         executed = [m for m in tool_msgs if "总是失败" in m["content"]]
-        assert len(executed) == 3
+        assert len(executed) == 5
 
     def test_xml_at_start_always_replaces_streamed_text(self):
         """XML 在最开头（clean 为空）也必须替换流式显示的 XML 乱码。"""
@@ -630,6 +646,38 @@ class TestSanitizeMultimodal:
         messages = [{"role": "user", "content": []}]
         clean = _sanitize_messages(messages, supports_vision=False)
         assert clean[0]["content"] == ""
+
+    def test_vision_text_only_skips_deepcopy(self):
+        """纯文本轮（无多模态 content）→ 不深拷贝，走轻量路径。"""
+        from core.kernel.fc_loop import _sanitize_messages
+        messages = [
+            {"role": "user", "content": "hi"},
+            {"role": "assistant", "content": "text", "tool_calls": [],
+             "_thinking": "t"},
+        ]
+        with patch("copy.deepcopy") as mock_dc:
+            clean = _sanitize_messages(messages, supports_vision=True)
+        mock_dc.assert_not_called()
+        assert clean[0]["content"] == "hi"
+        assert clean[1]["content"] == "text"
+        assert clean[1]["tool_calls"] == []
+        assert "_thinking" not in clean[1]
+
+    def test_vision_multimodal_still_deepcopies(self):
+        """真多模态 content → 仍深拷贝（防 Provider 污染原始 conversation）。"""
+        from core.kernel.fc_loop import _sanitize_messages
+        messages = [{
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "看图"},
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64,x"}},
+            ],
+        }]
+        with patch("copy.deepcopy", side_effect=lambda x: x) as mock_dc:
+            clean = _sanitize_messages(messages, supports_vision=True)
+        mock_dc.assert_called_once()
+        assert clean[0]["content"][0]["type"] == "text"
+        assert clean[0]["content"][1]["type"] == "image_url"
 
 
 class TestSmartContinuation:
@@ -934,11 +982,11 @@ class TestCallLlmErrors:
         assert messages == [{"role": "user", "content": "hi"}]
 
 
-class TestToolResultReordering:
-    """工具结果重组：超限调用与正常调用混合时，按原顺序喂回 LLM。"""
+class TestToolResultOrder:
+    """工具结果按 tool_calls 原顺序喂回 LLM（无单工具次数限制后全部执行）。"""
 
     @pytest.mark.asyncio
-    async def test_mixed_over_limit_and_fresh(self):
+    async def test_all_calls_execute_in_order(self):
         from core.llm_gateway import TextDelta, StreamEnd
         from core.tools import ToolDefinition
         registry = ToolRegistry()
@@ -977,8 +1025,8 @@ class TestToolResultReordering:
         messages = await loop.run([{"role": "user", "content": "go"}], ui=ui)
 
         tool_msgs = [m for m in messages if m.get("role") == "tool"]
-        # 第二次迭代：flaky 同参超限被拒，ok 新参数照常执行
-        rejections = [m for m in tool_msgs if "已停止重试" in m["content"]]
-        assert len(rejections) == 1
-        assert "flaky" in rejections[0]["content"]
-        assert len([m for m in tool_msgs if m["content"] == "ok:B"]) == 1
+        # 无单工具次数限制：flaky 同参第二次照样执行，结果按原顺序
+        assert [m["content"] for m in tool_msgs] == [
+            "总是失败", "ok:A", "总是失败", "ok:B",
+        ]
+        assert not any("已停止重试" in m["content"] for m in tool_msgs)
