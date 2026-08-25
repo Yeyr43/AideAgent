@@ -21,6 +21,8 @@ Aide 兼容三种插件格式，放入 `~/.aide/plugins/` 后按优先级自动�
 
 Python 插件，可注册工具 / 命令 / 插槽 / 生命周期钩子 / 上下文提供者。
 
+> **内置示例模板**：`core/plugins/templates/plugin-example/` 是教学型插件——演示工具 + 命令 + 上下文提供者三种注册方式（注释即文档），并向 agent 注入"如何调用插件"的指南。冷启动自动安装到 `~/.aide/plugins/`，可直接拷贝改造成自己的插件。
+
 ```
 my-plugin/
 ├── aide.plugin.json     # manifest

@@ -3,7 +3,7 @@
 import json
 import pytest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from core.setup import ensure_aide_root, is_cold_start
 from core.locale import t, build_soul, set_locale
@@ -182,6 +182,85 @@ class TestInstallBuiltinPlugins:
              patch('core.resources.get_resource_path', return_value=templates), \
              patch('shutil.copytree', side_effect=OSError("disk full")):
             ensure_aide_root()  # 不抛
+
+
+class TestMigrateLegacyPluginTemplates:
+    """内置模板更名迁移：hello-plugin → plugin-example。"""
+
+    def _template_src(self, tmp_path):
+        """构造模板目录（含 plugin-example）。"""
+        templates = tmp_path / "templates"
+        src = templates / "plugin-example"
+        src.mkdir(parents=True)
+        (src / "aide.plugin.json").write_text('{"id": "plugin-example"}', encoding="utf-8")
+        (src / "__init__.py").write_text("x", encoding="utf-8")
+        return templates
+
+    def test_removes_legacy_builtin_and_backfills(self, tmp_path):
+        """未改动的旧内置 hello-plugin 被移除，新模板可用。"""
+        templates = self._template_src(tmp_path)
+        legacy = tmp_path / "plugins" / "hello-plugin"
+        legacy.mkdir(parents=True)
+        (legacy / "aide.plugin.json").write_text('{"id": "hello-plugin"}', encoding="utf-8")
+
+        with patch('core.setup.aide_dir', return_value=tmp_path), \
+             patch('core.resources.get_resource_path', return_value=templates):
+            ensure_aide_root()
+
+        assert not (tmp_path / "plugins" / "hello-plugin").exists()
+        assert (tmp_path / "plugins" / "plugin-example").exists()
+
+    def test_keeps_customized_hello_plugin(self, tmp_path):
+        """用户改过 id 的旧目录不删（防误删自建插件）。"""
+        templates = self._template_src(tmp_path)
+        legacy = tmp_path / "plugins" / "hello-plugin"
+        legacy.mkdir(parents=True)
+        (legacy / "aide.plugin.json").write_text('{"id": "my-custom"}', encoding="utf-8")
+
+        with patch('core.setup.aide_dir', return_value=tmp_path), \
+             patch('core.resources.get_resource_path', return_value=templates):
+            ensure_aide_root()
+
+        assert (tmp_path / "plugins" / "hello-plugin").exists()
+        assert (tmp_path / "plugins" / "plugin-example").exists()
+
+    def test_idempotent_when_new_template_present(self, tmp_path):
+        """plugin-example 已存在 → 迁移不重复安装、不抛错。"""
+        templates = self._template_src(tmp_path)
+        (tmp_path / "plugins" / "plugin-example").mkdir(parents=True)
+
+        with patch('core.setup.aide_dir', return_value=tmp_path), \
+             patch('core.resources.get_resource_path', return_value=templates):
+            ensure_aide_root()  # 不抛
+
+        assert (tmp_path / "plugins" / "plugin-example").exists()
+
+
+class TestPluginExampleTemplate:
+    """内置示例模板 plugin-example 可加载并注册三类能力（工具+命令+上下文）。"""
+
+    def test_registers_tool_command_provider(self):
+        import importlib.util
+        from core.resources import get_resource_path
+        from core.plugins.contract import PluginAPI
+
+        path = get_resource_path("core/plugins/templates/plugin-example/__init__.py")
+        assert path.exists(), f"模板缺失: {path}"
+
+        api = MagicMock(spec=PluginAPI)
+        spec = importlib.util.spec_from_file_location("plugin_example", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        # define_plugin 打上插件 id
+        assert getattr(mod.register, "__aide_plugin_id__", "") == "plugin-example"
+        mod.register(api)
+
+        tools = [c.args[0] for c in api.register_tool.call_args_list]
+        assert any(t.name == "example_hello" for t in tools)
+        cmds = [c.args[0] for c in api.register_command.call_args_list]
+        assert any(c.name == "example" for c in cmds)
+        assert api.register_context_provider.called
 
 
 class TestSeedMcpConfig:

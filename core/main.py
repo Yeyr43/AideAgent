@@ -99,7 +99,7 @@ def _smoke_test() -> None:
     from core.resources import get_resource_path
     for name, rel in [
         ("CSS", "ui/textual_app/app.tcss"),
-        ("插件模板", "core/plugins/templates/hello-plugin"),
+        ("插件模板", "core/plugins/templates/plugin-example"),
         ("MCP 配置", "mcp/servers.json"),
     ]:
         p = get_resource_path(rel)

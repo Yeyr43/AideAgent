@@ -51,7 +51,7 @@ def verify_output() -> None:
     internal = dist_dir / "_internal"
     checks = {
         "CSS": internal / "ui" / "textual_app" / "app.tcss",
-        "插件模板": internal / "core" / "plugins" / "templates" / "hello-plugin",
+        "插件模板": internal / "core" / "plugins" / "templates" / "plugin-example",
         "MCP 配置": internal / "mcp" / "servers.json",
     }
 

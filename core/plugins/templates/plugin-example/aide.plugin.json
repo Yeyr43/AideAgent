@@ -1,8 +1,8 @@
 {
-  "id": "hello-plugin",
-  "name": "Hello Plugin",
-  "version": "1.1.0",
-  "description": "Aide 示例插件 — 演示工具 + 命令 + 上下文提供者注册",
+  "id": "plugin-example",
+  "name": "Plugin Example",
+  "version": "1.0.0",
+  "description": "Aide 插件编写示例 — 演示工具 + 命令 + 上下文提供者，含 agent 调用指南",
   "kind": "composite",
   "entry": "__init__.py"
 }

@@ -79,6 +79,44 @@ def _install_builtin_plugins(aide: Path) -> None:
     sentinel.write_text("", encoding="utf-8")
 
 
+def _migrate_legacy_plugin_templates(aide: Path) -> None:
+    """内置 hello-plugin 模板更名 plugin-example：移除旧安装并补装新模板。
+
+    幂等：旧目录不存在 / 新目录已存在都直接跳过。仅当旧目录仍是无改动的
+    内置模板（aide.plugin.json id == hello-plugin）才删除——用户自改的不动。
+    """
+    from core.resources import get_resource_path
+    plugins_dir = aide / "plugins"
+
+    # 移除旧内置模板 hello-plugin（未改动原版才删）
+    legacy = plugins_dir / "hello-plugin"
+    if legacy.exists():
+        is_builtin = False
+        manifest = legacy / "aide.plugin.json"
+        if manifest.exists():
+            try:
+                data = json.loads(manifest.read_text(encoding="utf-8"))
+                is_builtin = data.get("id") == "hello-plugin"
+            except (json.JSONDecodeError, OSError):
+                pass
+        if is_builtin:
+            try:
+                shutil.rmtree(legacy)
+                logger.info("已移除旧内置插件 hello-plugin（模板更名 plugin-example）")
+            except OSError:
+                logger.debug("Failed to remove legacy hello-plugin, skipping")
+
+    # 补装新模板（已存在则跳过）
+    target = plugins_dir / "plugin-example"
+    if not target.exists():
+        src = get_resource_path("core/plugins/templates/plugin-example")
+        if src.exists():
+            try:
+                shutil.copytree(src, target)
+            except OSError:
+                logger.debug("Failed to copy plugin-example template, skipping")
+
+
 def _seed_mcp_config(aide: Path) -> None:
     """将 bundle 中的默认 MCP 配置复制到 ~/.aide/mcp/（仅首次）。"""
     mcp_servers = aide / "mcp" / "servers.json"
@@ -116,6 +154,7 @@ def ensure_aide_root() -> Path:
     aide = aide_dir()
     _ensure_dirs(aide)
     _install_builtin_plugins(aide)
+    _migrate_legacy_plugin_templates(aide)
     _seed_mcp_config(aide)
 
     agent_dir = aide / "agent"

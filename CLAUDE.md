@@ -86,7 +86,7 @@ core/
 │   ├── bootstrap.py     # AppBootstrap — 5-phase 组合根（_init_provider / _init_tooling / _init_storage_and_context / _init_plugins / _init_kernel）
 │   ├── context.py       # KernelContext — 依赖聚合（Memory/Tooling/Session 三个子 context）
 │   ├── agent.py         # AgentKernel 门面 — chat() 通过 MiddlewareRunner 编排 6 步管线
-│   ├── fc_loop.py       # Function Calling 循环（max_turns=10，XML fallback，smart continuation）
+│   ├── fc_loop.py       # Function Calling 循环（MAX_LOOP_TURNS=50 兜底，XML fallback，smart continuation）
 │   ├── tool_executor.py # ToolExecutor — 只读并行/写串行/abort 兄弟 + 超时 + 截断 + 安全（从 fc_loop 提取）
 │   ├── middleware.py    # ChatMiddleware Protocol + ChatContext + MiddlewareRunner
 │   ├── safety.py        # check_tool_safety() — 高危命令拦截（从 fc_loop 提取）
@@ -130,7 +130,7 @@ core/
 │   ├── state.py         # PluginStateManager (READY/NEEDS_SETUP/DISABLED) + RequirementsChecker
 │   ├── security.py      # PluginPreflightCheck — ClawScan 级安全预检 (5 项检查)
 │   ├── watcher.py       # PluginWatcher — 复用 core.watcher 通用后端 + 500ms 防抖 + 按变更范围精确重载
-│   └── templates/       # hello-plugin 模板
+│   └── templates/       # plugin-example 模板（教学型示例：工具+命令+上下文提供者）
 ├── watcher.py           # 通用目录监听 — WatcherBackend/PollingBackend/WatchfilesBackend/FileWatcher（mcp 与插件共用）
 ├── sessions/            # 会话管理 — manager.py（CRUD + 回滚 + 智能标题）+ restorer.py（从磁盘恢复）
 ├── tools/               # 9 个内置工具 + 声明式清单 + ToolContext DI
@@ -263,6 +263,10 @@ source: 20260803_120000/turn_5
 `StreamEnd` 新增 `native_stop_reason`（保留 provider 原生停止原因）和 `usage`（token 用量）字段。`ThinkingDelta` 新增 `kind` 字段（"thinking"/"reasoning"/"chain_of_thought"）。
 
 FC Loop 利用 `native_stop_reason == "max_tokens"` 实现智能续写：模型被截断时自动发 `(continue)` 让其继续输出，不消耗额外 max_turns。
+
+**连接复用**：Provider 持有**持久 `httpx.AsyncClient`**（`_get_client()` 惰性创建，复用 keep-alive 连接，避免每次请求 TCP+TLS 握手；FC 多轮调用收益翻倍）。`aclose()` 释放连接——`bootstrap.reload_provider()` 切换 provider 时 fire-and-forget 关闭旧连接，`AideApp.on_unmount` 应用退出时关闭。
+
+**`_sanitize_messages` 深拷贝优化**：仅当消息确实含多模态 content（list）时才 `deepcopy`，纯文本轮走轻量路径（避免每轮深拷贝全部历史含工具结果，O(n²) 累积）。
 
 ## UI 布局
 
@@ -442,6 +446,8 @@ Python 插件可注册：工具、命令、生命周期钩子（`register_hook()
 - **并发组**：其余（只读类 + 插件工具）——并行；**任一失败 → 取消其余兄弟**（超时/异常/高危阻止/网络限流算失败，`ToolExecutor._run_one` 返回 `(ok, result)`），被取消者标记"已取消"喂回 LLM
 - 结果按原 tool_calls 顺序重组（`zip(final.tool_calls, tool_results)` 依赖顺序）
 - 注意：`ToolRegistry.execute` 经 `async_retry` 把工具异常**吞成错误字符串**返回（不向上抛），所以"失败"指超时/高危阻止等 `ToolExecutor._run_one` 层判定，非 execute 抛异常
+- **截断**：结果默认按 `TOOL_RESULT_MAX_CHARS=8000` 截断；网络工具（`web`）用专用上限 `TOOL_RESULT_MAX_CHARS_BY_TOOL["web"]=20000`（抓取内容对上下文价值高，默认 8K 太鸡肋）
+- **网络调用次数**：web 连续失败熔断 `MAX_WEB_CALLS=30`（成功清零）——只防网络真挂时模型空耗轮次，瞬时失败不卡
 
 ### run_shell 超时（进程树 kill）
 
