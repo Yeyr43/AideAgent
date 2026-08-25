@@ -7,6 +7,7 @@ AgentKernel 编排 LLM/session/context，Textual 只管 UI。
 
 from __future__ import annotations
 
+import asyncio
 import logging
 
 logger = logging.getLogger(__name__)
@@ -477,12 +478,19 @@ class AideApp(App):
     # ── P3: 系统托盘 ─────────────────────────────────────────────────
 
     async def on_unmount(self) -> None:
-        """应用关闭时停止 MCP 资源。"""
+        """应用关闭时停止 MCP 资源 + 关闭 provider 持久连接。"""
         if hasattr(self, '_mcp_adapter'):
             await self._mcp_adapter.stop_watcher()
             self._mcp_adapter.stop_health_check()
         if hasattr(self, '_store'):
             await self._store.close()
+        provider = getattr(self, 'provider', None)
+        close = getattr(provider, 'aclose', None)
+        if close is not None and asyncio.iscoroutinefunction(close):
+            try:
+                await close()
+            except Exception:
+                logger.debug("关闭 provider 连接失败", exc_info=True)
 
     # ── 全局快捷键 ───────────────────────────────────────────────────
 

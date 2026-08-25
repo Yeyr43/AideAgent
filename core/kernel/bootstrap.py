@@ -8,6 +8,7 @@ P6: init() 拆分为 5 个 private phase 方法，每 phase 可独立理解、�
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
@@ -77,8 +78,25 @@ class AppBootstrap:
         """
         from core.llm_gateway import create_provider
 
+        old_provider = kernel.provider if kernel is not None else None
         provider = create_provider(config.llm)
         model_name = config.llm.model or config.llm.provider
+
+        # 关闭旧 provider 的持久连接（fire-and-forget：reload 是同步入口，
+        # 旧连接不再使用，交给事件循环后台释放 keep-alive 连接）
+        close = getattr(old_provider, "aclose", None)
+        if close is not None and asyncio.iscoroutinefunction(close):
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                loop = None
+            if loop is not None:
+                async def _close_old():
+                    try:
+                        await close()
+                    except Exception:
+                        logger.debug("关闭旧 provider 连接失败", exc_info=True)
+                loop.create_task(_close_old())
 
         if kernel is not None:
             kernel.set_provider(provider)

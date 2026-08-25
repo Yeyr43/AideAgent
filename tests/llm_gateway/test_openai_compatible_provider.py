@@ -38,6 +38,7 @@ class _FakeAsyncClient:
     def __init__(self, timeout=None):
         self.last_kwargs = {}
         self._lines = []
+        self.closed = False
 
     def set_lines(self, lines):
         self._lines = lines
@@ -47,6 +48,9 @@ class _FakeAsyncClient:
 
     async def __aexit__(self, *a):
         return False
+
+    async def aclose(self):
+        self.closed = True
 
     def stream(self, method, url, headers=None, json=None):
         self.last_kwargs = dict(method=method, url=url, headers=headers, json=json)
@@ -162,6 +166,41 @@ class TestChatWithTools:
             async for ev in provider.chat_with_tools([{"role": "user", "content": "hi"}], []):
                 events.append(ev)
         assert "tools" not in fake.last_kwargs["json"]
+
+
+class TestConnectionReuse:
+    """连接复用：持久 httpx.AsyncClient 跨请求复用，aclose 释放。"""
+
+    async def test_client_reused_across_calls(self):
+        provider = _make_provider()
+        fake = _FakeAsyncClient()
+        fake.set_lines(["data: [DONE]"])
+        with patch("core.llm_gateway.openai_compatible_provider.httpx.AsyncClient",
+                   return_value=fake) as ctor:
+            async for _ in provider.chat([]):
+                pass
+            async for _ in provider.chat_with_tools([], []):
+                pass
+        # 两次调用只构造一次客户端（keep-alive 连接复用，不再每次握手）
+        assert ctor.call_count == 1
+
+    async def test_aclose_closes_and_resets(self):
+        provider = _make_provider()
+        fake = _FakeAsyncClient()
+        fake.set_lines(["data: [DONE]"])
+        with patch("core.llm_gateway.openai_compatible_provider.httpx.AsyncClient",
+                   return_value=fake):
+            async for _ in provider.chat([]):
+                pass
+            assert provider._client is fake
+            await provider.aclose()
+        assert fake.closed is True
+        assert provider._client is None
+
+    async def test_aclose_idempotent_when_no_client(self):
+        provider = _make_provider()
+        await provider.aclose()  # 未创建连接时 no-op
+        assert provider._client is None
 
 
 class TestOpenAICompatibleProvider:

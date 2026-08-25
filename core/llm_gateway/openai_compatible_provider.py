@@ -36,6 +36,23 @@ class OpenAICompatibleProvider:
         self.api_key = api_key
         self.supports_vision = supports_vision
         self.thinking = thinking
+        # 持久连接的 httpx 客户端（惰性创建）— 复用 keep-alive 连接，
+        # 避免每次请求重新 TCP+TLS 握手。FC 循环多轮调用时收益翻倍。
+        self._client: httpx.AsyncClient | None = None
+
+    # ── 连接生命周期 ────────────────────────────────────────────────
+
+    def _get_client(self) -> httpx.AsyncClient:
+        """返回持久连接的客户端，首次调用时惰性创建。"""
+        if self._client is None:
+            self._client = httpx.AsyncClient(timeout=httpx.Timeout(self._TIMEOUT))
+        return self._client
+
+    async def aclose(self) -> None:
+        """关闭持久连接（provider 切换 / 应用退出时调用）。"""
+        if self._client is not None:
+            await self._client.aclose()
+            self._client = None
 
     # ── P0: 纯文本 ──
 
@@ -44,16 +61,15 @@ class OpenAICompatibleProvider:
         body: dict = {"model": self.model, "messages": messages, "stream": True}
         if self.thinking:
             body["reasoning_effort"] = "medium"
-        async with httpx.AsyncClient(timeout=httpx.Timeout(self._TIMEOUT)) as client:
-            async with client.stream(
-                "POST",
-                self.endpoint,
-                headers=self._headers(),
-                json=body,
-            ) as response:
-                await self._check_response(response)
-                async for token in _parse_sse_stream(response):
-                    yield token
+        async with self._get_client().stream(
+            "POST",
+            self.endpoint,
+            headers=self._headers(),
+            json=body,
+        ) as response:
+            await self._check_response(response)
+            async for token in _parse_sse_stream(response):
+                yield token
 
     # ── P1: function calling ──
 
@@ -69,16 +85,15 @@ class OpenAICompatibleProvider:
         if self.thinking:
             body["reasoning_effort"] = "medium"
 
-        async with httpx.AsyncClient(timeout=httpx.Timeout(self._TIMEOUT)) as client:
-            async with client.stream(
-                "POST",
-                self.endpoint,
-                headers=self._headers(),
-                json=body,
-            ) as response:
-                await self._check_response(response)
-                async for event in _parse_sse_stream_with_tools(response):
-                    yield event
+        async with self._get_client().stream(
+            "POST",
+            self.endpoint,
+            headers=self._headers(),
+            json=body,
+        ) as response:
+            await self._check_response(response)
+            async for event in _parse_sse_stream_with_tools(response):
+                yield event
 
     # ── helpers ──
 

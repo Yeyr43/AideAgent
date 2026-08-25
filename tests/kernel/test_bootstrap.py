@@ -1,5 +1,7 @@
 """Tests for AppBootstrap — composition root."""
 
+import asyncio
+
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 from pathlib import Path
@@ -126,3 +128,44 @@ class TestAppBootstrap:
             assert isinstance(result, BootstrapResult)
             assert result.provider is None
             assert result.model_name == "未配置"
+
+
+class TestReloadProviderConnectionClose:
+    """reload_provider 切换时关闭旧 provider 的持久连接（fire-and-forget）。"""
+
+    @pytest.mark.asyncio
+    async def test_old_provider_aclose_called(self):
+        from core.config import Config, LLMConfig
+
+        kernel = MagicMock()
+        old = MagicMock()
+        old.aclose = AsyncMock()
+        kernel.provider = old
+
+        config = Config(
+            llm=LLMConfig(
+                provider="openai", model="gpt-4o",
+                base_url="http://localhost:11434/v1", api_key="k",
+            ),
+        )
+        provider, model_name = AppBootstrap.reload_provider(config, kernel)
+        assert model_name == "gpt-4o"
+        assert provider is not None
+        # fire-and-forget 任务在事件循环中执行完毕
+        await asyncio.sleep(0)
+        old.aclose.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_no_aclose_old_provider_skipped(self):
+        from core.config import Config, LLMConfig
+
+        kernel = MagicMock()
+        kernel.provider = MagicMock()  # 无 aclose（如测试 mock）
+        config = Config(
+            llm=LLMConfig(
+                provider="openai", model="gpt-4o",
+                base_url="http://localhost:11434/v1", api_key="k",
+            ),
+        )
+        provider, _ = AppBootstrap.reload_provider(config, kernel)
+        assert provider is not None

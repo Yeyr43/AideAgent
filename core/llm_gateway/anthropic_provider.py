@@ -53,6 +53,23 @@ class AnthropicProvider:
         else:
             self.endpoint = base + "/v1/messages"
 
+        # 持久连接的 httpx 客户端（惰性创建）— 复用 keep-alive 连接
+        self._client: httpx.AsyncClient | None = None
+
+    # ── 连接生命周期 ────────────────────────────────────────────────
+
+    def _get_client(self) -> httpx.AsyncClient:
+        """返回持久连接的客户端，首次调用时惰性创建。"""
+        if self._client is None:
+            self._client = httpx.AsyncClient(timeout=httpx.Timeout(120.0))
+        return self._client
+
+    async def aclose(self) -> None:
+        """关闭持久连接（provider 切换 / 应用退出时调用）。"""
+        if self._client is not None:
+            await self._client.aclose()
+            self._client = None
+
     # ── P0: 纯文本 ────────────────────────────────────────────────
 
     async def chat(self, messages: list[dict]) -> AsyncIterator[str]:
@@ -98,26 +115,25 @@ class AnthropicProvider:
             # Anthropic 要求启用 extended thinking 时不能设置 temperature
             body["max_tokens"] = max(ANTHROPIC_DEFAULT_MAX_TOKENS, 8192)
 
-        async with httpx.AsyncClient(timeout=httpx.Timeout(120.0)) as client:
-            async with client.stream(
-                "POST",
-                self.endpoint,
-                headers={
-                    "x-api-key": self.api_key,
-                    "anthropic-version": "2023-06-01",
-                    "Content-Type": "application/json",
-                },
-                json=body,
-            ) as response:
-                if response.status_code >= 400:
-                    body_bytes = await response.aread()
-                    logger.error(
-                        f"Anthropic API error {response.status_code}: "
-                        f"{body_bytes.decode()[:1000]}"
-                    )
-                response.raise_for_status()
-                async for event in self._parse_sse(response):
-                    yield event
+        async with self._get_client().stream(
+            "POST",
+            self.endpoint,
+            headers={
+                "x-api-key": self.api_key,
+                "anthropic-version": "2023-06-01",
+                "Content-Type": "application/json",
+            },
+            json=body,
+        ) as response:
+            if response.status_code >= 400:
+                body_bytes = await response.aread()
+                logger.error(
+                    f"Anthropic API error {response.status_code}: "
+                    f"{body_bytes.decode()[:1000]}"
+                )
+            response.raise_for_status()
+            async for event in self._parse_sse(response):
+                yield event
 
     # ── 消息格式转换 ───────────────────────────────────────────────
 
