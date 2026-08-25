@@ -9,8 +9,8 @@ Windows 用系统 shell（cmd.exe），macOS/Linux 用 sh。
 """
 
 import asyncio
-import locale
 import logging
+import os
 import subprocess as _subprocess
 
 from core.locale import t
@@ -24,24 +24,35 @@ MAX_TIMEOUT = 60           # 超时硬上限（秒）
 MAX_OUTPUT_CHARS = 6000    # 输出字符硬上限（展示开头，超出部分由模型自行 grep/head/tail）
 _REPEAT_THRESHOLD = 5      # 连续重复行压缩阈值
 
-# shell 输出编码：Windows cmd.exe 管道输出用 OEM 代码页（GetOEMCP），Unix 统一 UTF-8。
-# 用 errors="replace" 兜底：即使编码猜错也不崩，非法字节变 �。
-def _detect_shell_encoding() -> str:
-    """探测当前平台 shell 输出的最可能编码。"""
-    if not IS_WINDOWS:
-        return "utf-8"
-    # Windows：OEM 代码页才是 cmd.exe 管道输出的真实编码
-    # （locale.getpreferredencoding() 返回的是 ANSI 代码页，英文系统上二者不同）
-    try:
-        import ctypes
-        oem_cp = ctypes.windll.kernel32.GetOEMCP()
-        if oem_cp > 0:
-            return f"cp{oem_cp}"
-    except Exception:
-        pass
-    return locale.getpreferredencoding()
+# shell 输出统一 UTF-8：Windows 通过 _child_env() + chcp 65001 强制子进程输出 UTF-8，
+# Aide 统一按 UTF-8 解码。修复中文系统 GBK 管道下 Python 脚本 print(emoji) 崩溃
+# （UnicodeEncodeError: 'gbk' codec can't encode '❌'）。
+_SHELL_ENCODING = "utf-8"
 
-_SHELL_ENCODING = _detect_shell_encoding()
+
+def _child_env() -> dict | None:
+    """子进程环境：Windows 强制 Python 子进程 UTF-8 输出（PEP 540）。
+
+    管道 stdout 下 Python 用 ANSI 代码页（中文系统 GBK），emoji 无法编码直接崩溃。
+    PYTHONUTF8=1 使子进程 stdout/stderr 统一 UTF-8；Unix 本就 UTF-8，返回 None 继承。
+    """
+    if not IS_WINDOWS:
+        return None
+    env = dict(os.environ)
+    env["PYTHONUTF8"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
+    return env
+
+
+def _windows_utf8_prefix(command: str) -> str:
+    """Windows 下让 cmd 内置命令（dir/type 等）也输出 UTF-8。
+
+    cmd.exe 内置命令输出按控制台代码页编码；chcp 65001 统一为 UTF-8，
+    与 Python 子进程（PYTHONUTF8）一致，Aide 才能统一按 UTF-8 解码。
+    """
+    if not IS_WINDOWS:
+        return command
+    return f"chcp 65001 >nul & {command}"
 
 
 def _compress_repeats(text: str, threshold: int = _REPEAT_THRESHOLD) -> str:
@@ -84,8 +95,15 @@ def _shell_hint() -> str:
 
 
 async def _run_shell_process(command: str, timeout: float,
-                             encoding: str) -> tuple[int, str] | None:
+                             encoding: str,
+                             env: dict | None = None) -> tuple[int, str] | None:
     """原生异步执行 shell 命令，超时 kill 进程树。
+
+    Args:
+        command: shell 命令
+        timeout: 超时秒数
+        encoding: 输出解码编码（统一 UTF-8）
+        env: 子进程环境变量（Windows 注入 PYTHONUTF8）
 
     Returns:
         (exit_code, output) — 成功/正常结束
@@ -95,6 +113,7 @@ async def _run_shell_process(command: str, timeout: float,
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
+        env=env,
     )
     if IS_WINDOWS:
         # CREATE_NEW_PROCESS_GROUP：taskkill /T 才能杀整棵进程树
@@ -167,15 +186,13 @@ async def execute(arguments: dict) -> str:
         timeout = DEFAULT_TIMEOUT
     timeout = min(timeout, MAX_TIMEOUT)
 
-    # ── 编码探测 ──
-    # PowerShell 管道输出默认 UTF-8，与 cmd.exe 的 OEM 编码不同
-    encoding = _SHELL_ENCODING
-    cmd_lower = command.lower().strip()
-    if cmd_lower.startswith("powershell") or cmd_lower.startswith("pwsh"):
-        encoding = "utf-8"
+    # ── Windows 强制 UTF-8：chcp 65001（cmd 内置命令）+ PYTHONUTF8（Python 子进程）──
+    command = _windows_utf8_prefix(command)
 
     try:
-        result = await _run_shell_process(command, timeout, encoding)
+        result = await _run_shell_process(
+            command, timeout, _SHELL_ENCODING, env=_child_env(),
+        )
     except Exception as e:
         logger.warning("run_shell exception: %s", e, exc_info=True)
         return t("tool.run_shell.failed", e=e)

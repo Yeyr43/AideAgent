@@ -80,6 +80,21 @@ async def test_run_shell_binary_output_no_crash():
     assert result  # Non-empty: fallback decode produced something
 
 
+@pytest.mark.asyncio
+async def test_run_shell_emoji_utf8_no_crash():
+    """回归：emoji 输出不再因中文系统 GBK 崩溃。
+
+    Windows 下子进程默认 ANSI 代码页（GBK），print(emoji) 抛
+    UnicodeEncodeError。PYTHONUTF8=1 + chcp 65001 强制 UTF-8 后应正常。
+    """
+    result = await execute({
+        "command": 'python -c "import sys; sys.stdout.write(\'✅ 完成\')"'
+    })
+    assert "完成" in result
+    assert "✅" in result  # emoji 完整往返（非 � 乱码）
+    assert "codec" not in result.lower()  # 无 UnicodeEncodeError
+
+
 # ── Output truncation ────────────────────────────────────────────────────
 
 @pytest.mark.asyncio
