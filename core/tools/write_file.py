@@ -12,11 +12,30 @@ from __future__ import annotations
 from pathlib import Path
 
 from core.locale import t
+from core.setup import aide_dir
 from .definition import ToolDefinition
 from core.storage import atomic_write_text
 
 MAX_CONTENT_BYTES = 500 * 1024  # 500KB 写入上限
 MAX_FILE_SIZE = 500 * 1024       # 500KB 编辑文件大小上限
+
+
+def _workspace_dir() -> Path:
+    """模型新建文件的工作目录（~/.aide/workspace/），相对路径默认解析到此处。"""
+    ws = aide_dir() / "workspace"
+    ws.mkdir(parents=True, exist_ok=True)
+    return ws
+
+
+def _resolve_path(file_path: str) -> Path:
+    """解析文件路径：绝对路径 / ~ 前缀原样使用；相对路径默认归入工作目录。
+
+    无声明时优先写入 workspace，避免相对路径落在应用 cwd（主目录等）。
+    """
+    path = Path(file_path).expanduser()
+    if not path.is_absolute():
+        path = _workspace_dir() / path
+    return path
 
 
 async def execute(arguments: dict) -> str:
@@ -61,7 +80,7 @@ async def _write_mode(file_path: str, content: str) -> str:
     if len(content_bytes) > MAX_CONTENT_BYTES:
         return t("tool.write_file.too_large", max_kb=MAX_CONTENT_BYTES // 1024)
 
-    path = Path(file_path).expanduser()  # 与 _edit_mode 一致：~ 前缀展开（曾写进字面 ~ 目录）
+    path = _resolve_path(file_path)  # 相对路径归入工作目录（曾写进字面 ~ / 应用 cwd）
     if path.is_dir():
         return t("tool.write_file.is_dir", path=file_path)
 
@@ -82,7 +101,7 @@ async def _edit_mode(file_path: str, old_string: str, new_string: str) -> str:
     if not old_string:
         return t("tool.write_file.empty_old")
 
-    path = Path(file_path).expanduser().resolve()
+    path = _resolve_path(file_path).resolve()
 
     if not path.exists():
         return t("tool.write_file.not_found", path=path)
@@ -136,7 +155,8 @@ schema = {
     "properties": {
         "file_path": {
             "type": "string",
-            "description": "要写入/编辑的文件路径（支持 ~ 展开，自动创建缺失的父目录）",
+            "description": "要写入/编辑的文件路径（支持 ~ 展开，自动创建缺失的父目录）。"
+                           "新建文件请放工作目录 ~/.aide/workspace/ 下，不要在用户主目录/系统根目录直接新建。",
         },
         "content": {
             "type": "string",

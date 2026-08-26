@@ -4,12 +4,12 @@
     "en": "Read a local text file (UTF-8; non-UTF-8/binary bytes become �). Hard cap 100KB — larger files return only the first ~100KB with a truncation notice; no offset/line-range, so for big files use search_in_files or run_shell. Errors return as strings prefixed 错误：. Paths support ~ expansion."
   },
   "tool_desc.write_file": {
-    "zh": "写入/创建/精确编辑本地文件。**原子写入**（临时文件+原子重命名，崩溃安全）。两模式互斥：content 全量覆写或新建（自动建父目录，≤500KB）；old_string+new_string 替换首个唯一匹配（文件须 UTF-8 且 ≤500KB）。只传 file_path 视为空内容写入，会清空原文件。路径支持绝对/相对/~ 展开。",
-    "en": "Write/create/precisely edit a local file. **Atomic write** (temp file + atomic rename, crash-safe). Two mutually exclusive modes: content = full overwrite/create (auto-makes parent dirs, ≤500KB); old_string+new_string = replace the first unique match (file must be UTF-8, ≤500KB). Passing only file_path writes empty content, truncating the file. Paths accept absolute/relative/~."
+    "zh": "写入/创建/精确编辑本地文件。**原子写入**（临时文件+原子重命名，崩溃安全）。两模式互斥：content 全量覆写或新建（自动建父目录，≤500KB）；old_string+new_string 替换首个唯一匹配（文件须 UTF-8 且 ≤500KB）。只传 file_path 视为空内容写入，会清空原文件。路径支持绝对/相对/~ 展开。**新建文件请放到工作目录 ~/.aide/workspace/ 下（如 ~/.aide/workspace/<文件名>），不要在用户主目录（如 C:\\Users\\xxx）或系统根目录直接新建文件；编辑已有文件用绝对路径。**",
+    "en": "Write/create/precisely edit a local file. **Atomic write** (temp file + atomic rename, crash-safe). Two mutually exclusive modes: content = full overwrite/create (auto-makes parent dirs, ≤500KB); old_string+new_string = replace the first unique match (file must be UTF-8, ≤500KB). Passing only file_path writes empty content, truncating the file. Paths accept absolute/relative/~. **Create new files under the workspace ~/.aide/workspace/ (e.g. ~/.aide/workspace/<filename>); do NOT create files directly in the user home (e.g. C:\\Users\\xxx) or system roots; use absolute paths when editing existing files.**"
   },
   "tool_desc.run_shell": {
-    "zh": "执行 shell 命令，返回退出码与输出（stdout+stderr 合并）。超时默认 30s，可用 timeout 调低（1~30s，>30 无效）。rm -rf / mkfs / dd / fdisk / chmod 777 等高危命令被硬阻止。输出 >6000 字符仅留开头，用 head/tail/grep 取其余。在应用启动目录执行，相对路径按此解析（Windows=cmd.exe，Unix=sh）。",
-    "en": "Execute a shell command; returns exit code and output (stdout+stderr merged). Timeout defaults to 30s (lowerable via timeout, 1-30s; >30 ignored). Destructive commands (rm -rf, mkfs, dd, fdisk, chmod 777) are hard-blocked. Output over 6000 chars is head-truncated — use head/tail/grep for the rest. Runs in the app launch directory (cmd.exe on Windows, sh on Unix)."
+    "zh": "执行 shell 命令，返回退出码与输出（stdout+stderr 合并）。**默认工作目录 ~/.aide/workspace/（相对路径按此解析）**，可用 cwd 参数指定其它绝对路径。**生成/下载的文件请放工作目录，不要在用户主目录（如 C:\\Users\\xxx）或系统根目录直接新建**。超时默认 30s，可用 timeout 调低（1~30s）。rm -rf / mkfs / dd / fdisk / chmod 777 等高危命令被硬阻止。输出 >6000 字符仅留开头，用 head/tail/grep 取其余。",
+    "en": "Execute a shell command; returns exit code and output (stdout+stderr merged). **Default working directory ~/.aide/workspace/ (relative paths resolve here)**; pass cwd for another absolute path. **Put generated/downloaded files in the workspace; do NOT create them directly in the user home (e.g. C:\\Users\\xxx) or system roots**. Timeout defaults to 30s (lowerable via timeout, 1-30s). Destructive commands (rm -rf, mkfs, dd, fdisk, chmod 777) are hard-blocked. Output over 6000 chars is head-truncated — use head/tail/grep for the rest."
   },
   "tool_desc.search_memory": {
     "zh": "搜索记忆与会话摘要：匹配 agent 记忆文件（偏好/工作流/长期记忆）+ 会话 timeline/总览/名称，TF-IDF 相关度+时间衰减排序，固定返回前 10 条、每条 200 字摘要（非全文）。支持同义词/模糊匹配。",
@@ -138,6 +138,10 @@
   "tool.run_shell.exit_code_no_output": {
     "zh": "（退出码: {code}，无输出）",
     "en": " (exit code: {code}, no output)"
+  },
+  "tool.run_shell.cwd": {
+    "zh": "工作目录: {cwd}",
+    "en": "cwd: {cwd}"
   },
   "tool.search_in_files.dir_not_found": {
     "zh": "错误：目录不存在 — {path}",

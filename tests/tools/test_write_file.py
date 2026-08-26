@@ -246,6 +246,7 @@ class TestWriteFileEditEdgeCases:
             inst = mock_path_cls.return_value
             inst.expanduser.return_value = inst
             inst.resolve.return_value = inst
+            inst.is_absolute.return_value = True  # 绝对路径，不走 workspace 归并
             inst.exists.return_value = True
             inst.is_file.return_value = True
             inst.stat.side_effect = OSError("stat failed")
@@ -290,3 +291,30 @@ class TestWriteFileEditEdgeCases:
                    side_effect=OSError("disk full")):
             result = await execute({"file_path": str(f), "old_string": "old", "new_string": "new"})
         assert "失败" in result
+
+
+# ── 工作目录归并 ───────────────────────────────────────────────────────────
+
+class TestWorkspacePath:
+    """无声明（相对路径）→ 优先写入 workspace，不落在应用 cwd/主目录。"""
+
+    @pytest.mark.asyncio
+    async def test_relative_path_goes_to_workspace(self):
+        from core.tools.write_file import _workspace_dir
+        target = _workspace_dir() / "relative_demo.txt"
+        target.unlink(missing_ok=True)
+        try:
+            result = await execute({"file_path": "relative_demo.txt", "content": "hello"})
+            assert "已写入" in result
+            assert target.exists(), "相对路径应归入 workspace"
+            assert target.read_text(encoding="utf-8") == "hello"
+        finally:
+            target.unlink(missing_ok=True)
+
+    @pytest.mark.asyncio
+    async def test_absolute_path_unaffected(self, tmp_path):
+        """绝对路径不受影响，写指定位置。"""
+        f = tmp_path / "abs_demo.txt"
+        result = await execute({"file_path": str(f), "content": "data"})
+        assert "已写入" in result
+        assert f.exists()

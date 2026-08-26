@@ -296,3 +296,8 @@ class Config:
     @property
     def backups_dir(self) -> Path:
         return self.aide_root / "backups"
+
+    @property
+    def workspace_dir(self) -> Path:
+        """模型生成文件的工作目录（声明引导模型在此操作，避免主目录/系统目录乱建）。"""
+        return self.aide_root / "workspace"

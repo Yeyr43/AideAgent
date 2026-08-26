@@ -95,6 +95,35 @@ async def test_run_shell_emoji_utf8_no_crash():
     assert "codec" not in result.lower()  # 无 UnicodeEncodeError
 
 
+# ── Working directory（工作目录约定）──────────────────────────────────────
+
+@pytest.mark.asyncio
+async def test_default_cwd_is_workspace():
+    """未传 cwd → 默认在 ~/.aide/workspace/ 下执行（相对路径不落在主目录）。"""
+    result = await execute({
+        "command": 'python -c "import os; print(os.getcwd())"'
+    })
+    assert "workspace" in result
+
+@pytest.mark.asyncio
+async def test_explicit_cwd_respected(tmp_path):
+    """传 cwd → 在指定目录执行。"""
+    result = await execute({
+        "command": 'python -c "import os; print(os.getcwd())"',
+        "cwd": str(tmp_path),
+    })
+    assert str(tmp_path) in result
+
+@pytest.mark.asyncio
+async def test_invalid_cwd_falls_back_to_workspace():
+    """cwd 不存在/非法 → 回退工作目录（不报错）。"""
+    result = await execute({
+        "command": 'python -c "import os; print(os.getcwd())"',
+        "cwd": "C:\\nonexistent_xyz_12345",
+    })
+    assert "workspace" in result
+
+
 # ── Output truncation ────────────────────────────────────────────────────
 
 @pytest.mark.asyncio
@@ -107,6 +136,16 @@ async def test_run_shell_truncates_large_output():
     })
     assert "输出过长" in result or "head/tail/grep" in result
     assert len(result) < 200000  # Must be truncated
+
+@pytest.mark.asyncio
+async def test_truncation_keeps_tail():
+    """输出过长时保留尾部 — 错误信息常在结尾，只留开头会让模型盲试再试。"""
+    result = await execute({
+        "command": 'python -c "print(\'B\' * 10000); print(\'END_MARKER\')"',
+        "timeout": 15,
+    })
+    assert "输出过长" in result
+    assert "END_MARKER" in result  # 结尾的标记被保留
 
 
 # ── Timeout parameter validation ─────────────────────────────────────────

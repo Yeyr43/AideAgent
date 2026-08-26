@@ -457,6 +457,8 @@ Python 插件可注册：工具、命令、生命周期钩子（`register_hook()
 
 **子进程输出统一 UTF-8**（Windows）：`PYTHONUTF8=1` + `PYTHONIOENCODING=utf-8` 环境变量（Python 子进程）+ `chcp 65001 >nul & ` 前缀（cmd 内置命令）——修复中文系统 GBK 管道下 `print("✅")` 抛 UnicodeEncodeError 崩溃；Aide 侧统一 `utf-8` 解码。
 
+**工作目录约定（`~/.aide/workspace/`）**：模型生成文件统一放专用工作目录，避免在用户主目录/系统根目录乱建。`run_shell` 默认 cwd = workspace（可传 `cwd` 参数覆盖，非法回退），输出头部带 cwd、截断保留首尾（错误信息在结尾可见，减少盲试）；`write_file` **相对路径默认归入 workspace**（绝对路径/~ 原样），描述/schema 同步引导。强制沙箱（硬拦截主目录/系统目录写入）后续再加。
+
 **FC 循环轮数上限**：`app.max_loop_turns`（默认 500，`0`=不限），长任务（批量下载等）不再被 50 轮硬截止。子 agent delegate 单独收紧到 `SUBAGENT_MAX_LOOP_TURNS=30`。`max_turns` 仅为兼容保留，不再限制单工具尝试次数。
 
 ## CI/CD

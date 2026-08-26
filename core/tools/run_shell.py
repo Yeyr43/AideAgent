@@ -12,10 +12,13 @@ import asyncio
 import logging
 import os
 import subprocess as _subprocess
+from pathlib import Path
 
 from core.locale import t
+from core.setup import aide_dir
 from .definition import ToolDefinition
 from core.platform import IS_WINDOWS
+from core.tools.truncation import truncate_output
 
 logger = logging.getLogger(__name__)
 
@@ -53,6 +56,23 @@ def _windows_utf8_prefix(command: str) -> str:
     if not IS_WINDOWS:
         return command
     return f"chcp 65001 >nul & {command}"
+
+
+def _workspace_dir() -> Path:
+    """模型生成文件的工作目录（~/.aide/workspace/）——避免在主目录/系统目录乱建。"""
+    ws = aide_dir() / "workspace"
+    ws.mkdir(parents=True, exist_ok=True)
+    return ws
+
+
+def _resolve_cwd(cwd: str) -> Path:
+    """解析 cwd 参数；未传时默认工作目录。~ 前缀展开，非法路径回退工作目录。"""
+    if not cwd:
+        return _workspace_dir()
+    path = Path(cwd).expanduser()
+    if path.is_dir():
+        return path
+    return _workspace_dir()
 
 
 def _compress_repeats(text: str, threshold: int = _REPEAT_THRESHOLD) -> str:
@@ -96,7 +116,8 @@ def _shell_hint() -> str:
 
 async def _run_shell_process(command: str, timeout: float,
                              encoding: str,
-                             env: dict | None = None) -> tuple[int, str] | None:
+                             env: dict | None = None,
+                             cwd: Path | None = None) -> tuple[int, str] | None:
     """原生异步执行 shell 命令，超时 kill 进程树。
 
     Args:
@@ -104,6 +125,7 @@ async def _run_shell_process(command: str, timeout: float,
         timeout: 超时秒数
         encoding: 输出解码编码（统一 UTF-8）
         env: 子进程环境变量（Windows 注入 PYTHONUTF8）
+        cwd: 工作目录（默认 ~/.aide/workspace/，避免相对路径落在主目录）
 
     Returns:
         (exit_code, output) — 成功/正常结束
@@ -114,6 +136,7 @@ async def _run_shell_process(command: str, timeout: float,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
         env=env,
+        cwd=cwd,
     )
     if IS_WINDOWS:
         # CREATE_NEW_PROCESS_GROUP：taskkill /T 才能杀整棵进程树
@@ -186,12 +209,15 @@ async def execute(arguments: dict) -> str:
         timeout = DEFAULT_TIMEOUT
     timeout = min(timeout, MAX_TIMEOUT)
 
+    # ── 工作目录：显式 cwd 或默认 ~/.aide/workspace/（避免相对路径落在主目录）──
+    cwd = _resolve_cwd(arguments.get("cwd", ""))
+
     # ── Windows 强制 UTF-8：chcp 65001（cmd 内置命令）+ PYTHONUTF8（Python 子进程）──
     command = _windows_utf8_prefix(command)
 
     try:
         result = await _run_shell_process(
-            command, timeout, _SHELL_ENCODING, env=_child_env(),
+            command, timeout, _SHELL_ENCODING, env=_child_env(), cwd=cwd,
         )
     except Exception as e:
         logger.warning("run_shell exception: %s", e, exc_info=True)
@@ -205,20 +231,22 @@ async def execute(arguments: dict) -> str:
     # ── 重复行压缩 ──
     output = _compress_repeats(output)
 
-    # ── 输出截断：保留开头，让模型看清结构并自行 grep/head/tail ──
+    # ── 输出截断：保留首尾（错误信息常在结尾，只留开头会让模型盲试再试）──
     if len(output) > MAX_OUTPUT_CHARS:
         line_count = output.count("\n") + 1
-        output = (
-            output[:MAX_OUTPUT_CHARS]
-            + f"\n\n[…输出过长（{line_count} 行，{len(output)} 字符），"
-            + "用 head/tail/grep 缩小范围。…]"
+        output = truncate_output(
+            output, MAX_OUTPUT_CHARS,
+            label=(f"输出过长（{line_count} 行，{len(output)} 字符），"
+                   "用 head/tail/grep 缩小范围"),
         )
 
+    # 头部带工作目录，让模型知道相对路径解析基座（少踩"文件写哪了"的坑）
+    cwd_line = t("tool.run_shell.cwd", cwd=cwd)
     if output:
-        header = t("tool.run_shell.exit_code", code=exit_code) + "\n"
+        header = t("tool.run_shell.exit_code", code=exit_code) + "\n" + cwd_line
     else:
-        header = t("tool.run_shell.exit_code_no_output", code=exit_code)
-    return header + output if output else header
+        header = t("tool.run_shell.exit_code_no_output", code=exit_code) + "\n" + cwd_line
+    return header + "\n" + output if output else header
 
 
 # ── JSON Schema ───────────────────────────────────────────────────
@@ -233,6 +261,12 @@ schema = {
         "timeout": {
             "type": "number",
             "description": f"命令超时秒数（默认 {DEFAULT_TIMEOUT}s，1~30s 生效，>30 被外层硬超时掐断）",
+        },
+        "cwd": {
+            "type": "string",
+            "description": "工作目录（绝对路径，~ 可展开）。默认 ~/.aide/workspace/；"
+                           "相对路径按工作目录解析。生成的文件请放在工作目录内，"
+                           "不要在用户主目录（如 C:\\Users\\xxx）或系统根目录直接新建。",
         },
     },
     "required": ["command"],

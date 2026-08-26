@@ -45,6 +45,7 @@ def _ensure_dirs(aide: Path) -> None:
         aide / "backups",
         aide / "logs",
         aide / "mcp",
+        aide / "workspace",  # 模型生成文件的工作目录（避免在主目录/系统目录乱建）
     ]
     for d in dirs:
         d.mkdir(parents=True, exist_ok=True)
